@@ -1,0 +1,53 @@
+# Builds the programs for Android phones (arm64) when a version tag like
+# v1.0.0 is pushed, and puts them into a GitHub release with SHA256SUMS.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Version
+        id: v
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag="v$(cat VERSION)"
+          [ "${tag#v}" = "$(cat VERSION)" ] || { echo "tag $tag doesn't match VERSION $(cat VERSION)"; exit 1; }
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Tests
+        run: go vet ./... && go test ./...
+
+      - name: Android compiler
+        run: |
+          echo "CC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "GOOS=android" >> "$GITHUB_ENV"
+          echo "GOARCH=arm64" >> "$GITHUB_ENV"
+          echo "CGO_ENABLED=1" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          v=${{ steps.v.outputs.version }}
+          mkdir dist
+          go build -trimpath -ldflags "-s -w -X main.version=$v" -o dist/phone-terminal-mcp-android-arm64 .
+          cd dist && sha256sum * > SHA256SUMS
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=${{ steps.v.outputs.version }}
+          notes=$(awk -v v="$v" '$0 ~ "^## " v {on=1; next} /^## /{on=0} on' CHANGELOG.md)
+          gh release create "v$v" dist/* --title "v$v" --notes "${notes:-Version $v}" || gh release upload "v$v" dist/* --clobber

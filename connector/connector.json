@@ -1,0 +1,35 @@
+{
+  "id": "phoneterminal",
+  "name": "Phone Terminal MCP",
+  "short": "PT",
+  "order": 40,
+  "description": "Claude runs Termux commands on your phone. Commands on your allow list run at once, everything else asks you first.",
+  "services": [
+    { "name": "phone-terminal-mcp@SFX@", "label": "Phone Terminal server" },
+    { "name": "phone-terminal-mcp-gate@SFX@", "label": "Login gate" },
+    { "name": "phone-terminal-mcp-funnel@SFX@", "label": "Tailscale Funnel" }
+  ],
+  "settings": [
+    {
+      "title": "Rules",
+      "file": "~/.config/phone-terminal-mcp/env",
+      "fields": [
+        { "key": "PT_FREE_COMMANDS", "label": "Allow list (run without asking, only inside ~/claude)", "type": "list", "pattern": "[a-z0-9._+-]+", "help": "Command names, e.g. ls, cat, git. Pipes, scripts and files outside ~/claude always ask.", "security": true },
+        { "key": "PT_BLOCKED_PATHS", "label": "Extra blocked paths", "type": "list", "pattern": "~/[^,\"$`\\\\ ]+", "help": "Claude can never read or change these (the connectors' settings files are always blocked).", "security": true },
+        { "key": "PT_RISH_RUN", "label": "Shizuku commands", "type": "enum", "options": ["ask", "off"], "security": true },
+        { "key": "PT_APPROVAL_SECONDS", "label": "Seconds to tap Allow", "type": "int", "min": 15, "max": 180 },
+        { "key": "PT_RUN_TIMEOUT", "label": "Max seconds per command", "type": "int", "min": 5, "max": 100 },
+        { "key": "PT_LOG_LEVEL", "label": "Log level", "type": "enum", "options": ["info", "debug"] }
+      ]
+    }
+  ],
+  "actions": [
+    { "id": "test-notify", "label": "Test the Allow notification", "category": "status", "command": ["~/bin/phone-terminal-mcp", "check", "notify"], "timeout": 90 },
+    { "id": "rules", "label": "Show the rules", "category": "status", "command": ["~/bin/phone-terminal-mcp", "check", "policy"] },
+    { "id": "jobs", "label": "Background jobs", "category": "status", "command": ["~/bin/phone-terminal-mcp", "check", "jobs"] },
+    { "id": "shizuku-status", "label": "Shizuku status", "category": "status", "command": ["~/bin/amcp-tool", "shizuku-status"], "show_if_exists": "~/bin/rish" },
+    { "id": "shizuku-install", "label": "Install Shizuku", "help": "Needed for commands with ADB rights.", "category": "security", "command": ["~/bin/amcp-tool", "shizuku"], "show_if_missing": "~/bin/rish" },
+    { "id": "shizuku-finish", "label": "Finish Shizuku setup", "category": "security", "command": ["~/bin/amcp-tool", "shizuku-finish"], "show_if_missing": "~/bin/rish" },
+    { "id": "logout", "label": "Sign everyone out", "help": "Claude needs the password again.", "category": "security", "command": ["~/bin/amcp-tool", "logout", "phone-terminal-mcp"], "confirm": true }
+  ]
+}
