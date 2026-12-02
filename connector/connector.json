@@ -11,6 +11,15 @@
   ],
   "settings": [
     {
+      "title": "Claude's login",
+      "file": "~/.config/phone-terminal-mcp-gate/env",
+      "restart": ["phone-terminal-mcp-gate@SFX@"],
+      "fields": [
+        { "key": "MCP_GATE_LOGIN_DAYS", "label": "Days until Claude needs the password again", "type": "int", "min": 1, "max": 3650, "help": "1095 = 3 years (default). Counts for new logins; use Sign everyone out to make Claude log in again now." },
+        { "key": "PASSWORD", "label": "Password Claude logs in with", "type": "secret", "security": true, "help": "Empty keeps the current one. At least 12 characters." }
+      ]
+    },
+    {
       "title": "Rules",
       "file": "~/.config/phone-terminal-mcp/env",
       "fields": [
