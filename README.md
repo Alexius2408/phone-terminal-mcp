@@ -15,6 +15,8 @@
 
 A Claude connector that lets Claude run Termux commands on your Android phone. You decide what runs.
 
+<sub>Built with the help of [Claude Code](https://claude.com/claude-code).</sub>
+
 </div>
 
 ---
@@ -57,10 +59,6 @@ No Shizuku? The installer asks once. You can install it later with the **Install
 1. **phone-terminal-mcp** runs in Termux and checks every command against your rules.
 2. **A login page** in front of it only lets Claude in with your password.
 3. **Tailscale Funnel** gives it an https address so Claude can reach it.
-
-## Made with Claude Code
-
-I built this together with [Claude Code](https://claude.com/claude-code). I had the idea, decided how it should work and tested everything on my own phone, but a big part of the code was written by Claude.
 
 ## Disclaimer
 
