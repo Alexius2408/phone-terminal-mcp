@@ -56,10 +56,6 @@ No Shizuku? The installer asks once. You can install it later with the **Install
 2. **A login page** in front of it only lets Claude in with your password.
 3. **Tailscale Funnel** gives it an https address so Claude can reach it.
 
-## Screenshots
-
-Coming soon.
-
 ## Disclaimer
 
 This is an independent project and is **not affiliated with Anthropic**. Claude can only do what you allow, but read the command before you tap Allow.
