@@ -54,6 +54,16 @@ No Shizuku? The installer asks once. You can install it later with the **Install
 
 > **Adding it in Claude:** leave everything else (advanced settings, OAuth client ID/secret, headers) empty, just as it is. If it doesn't connect, tap **Connect** again – a new address often needs a moment, so 5 to 10 tries are normal. If it still doesn't work after that, something is broken: check the connector's **Logs** tab in the settings app.
 
+## Uninstall
+
+Open Termux and run:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Alexius2408/phone-terminal-mcp/main/uninstall.sh | bash
+```
+
+It removes Phone Terminal MCP step by step, the same way it was installed: services, programs, settings, logins and logs. At the end it shows you how to remove the connector in Claude and the machine in Tailscale.
+
 ## How it works
 
 1. **phone-terminal-mcp** runs in Termux and checks every command against your rules.
