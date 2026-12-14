@@ -93,8 +93,8 @@ func TestAuth(t *testing.T) {
 		t.Errorf("initialize: %d %v", code, out)
 	}
 	_, out = call(t, ts, testToken, "tools/list", nil)
-	if n := len(out["result"].(map[string]any)["tools"].([]any)); n != 15 {
-		t.Errorf("%d tools, want 15", n)
+	if n := len(out["result"].(map[string]any)["tools"].([]any)); n != 16 {
+		t.Errorf("%d tools, want 16", n)
 	}
 }
 
@@ -179,15 +179,15 @@ func TestFilesAndJobs(t *testing.T) {
 		t.Fatal(out)
 	}
 	id := strings.Fields(strings.TrimPrefix(out, "started job "))[0]
-	for i := 0; i < 50; i++ {
-		out, _ = toolText(t, ts, "job_output", map[string]any{"id": id})
-		if strings.Contains(out, "finished") {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	out, _ = toolText(t, ts, "job_output", map[string]any{"id": id, "wait_seconds": 20})
 	if !strings.Contains(out, "jobdone") || !strings.Contains(out, "exit 0") {
 		t.Fatalf("job: %s", out)
+	}
+	if out, _ = toolText(t, ts, "job_output", map[string]any{"id": id}); !strings.Contains(out, "no new output") {
+		t.Fatalf("job re-read: %s", out)
+	}
+	if out, _ = toolText(t, ts, "job_output", map[string]any{"id": id, "offset": 0}); !strings.Contains(out, "jobdone") {
+		t.Fatalf("job offset: %s", out)
 	}
 }
 

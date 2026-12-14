@@ -25,6 +25,8 @@ type Server struct {
 	cwdMu    sync.Mutex
 	cwdFile  string
 	state    string
+	readMu   sync.Mutex
+	readPos  map[string]int64 // job id → bytes already shown to Claude
 }
 
 func NewServer(cfg *ConfigStore, state string) *Server {
@@ -38,9 +40,11 @@ func NewServer(cfg *ConfigStore, state string) *Server {
 		approver: NewApprover(filepath.Join(state, "approvals"), lock, jobs),
 		audit:    &Audit{path: filepath.Join(state, "audit.log"), red: red},
 		cwdFile:  filepath.Join(state, "cwd"),
+		readPos:  map[string]int64{},
 	}
 	c := cfg.Get()
 	os.MkdirAll(c.Workspace, 0o700)
+	s.cleanTmp()
 	return s
 }
 
@@ -76,50 +80,26 @@ type toolDef struct {
 }
 
 func obj(props map[string]any, required ...string) map[string]any {
-	m := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+	m := map[string]any{"type": "object", "properties": props}
 	if len(required) > 0 {
 		m["required"] = required
 	}
 	return m
 }
 
-func str(desc string) map[string]any  { return map[string]any{"type": "string", "description": desc} }
-func num(desc string) map[string]any  { return map[string]any{"type": "integer", "description": desc} }
-func boolean(d string) map[string]any { return map[string]any{"type": "boolean", "description": d} }
-
-func ro(title string) map[string]any {
-	return map[string]any{"title": title, "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}
-}
-func rw(title string, destructive bool) map[string]any {
-	return map[string]any{"title": title, "readOnlyHint": false, "destructiveHint": destructive, "openWorldHint": true}
-}
-
-func (s *Server) toolList() []toolDef {
-	return []toolDef{
-		{Name: "status", Description: "Phone Terminal status: working folder, free command list, blocked paths, which features are on, Shizuku, running jobs.", InputSchema: obj(map[string]any{}), Annotations: ro("Status")},
-		{Name: "run", Description: "Run a shell command in Termux (bash) and wait up to timeout_seconds (default 60, max 100). Simple commands from the free list run at once inside ~/claude; anything else asks the user on his phone first. 'cd DIR' is free and changes the working folder for later commands; 'cd DIR && cmd' runs cmd in DIR. No stdin: use -y flags. For longer work use job_start.",
-			InputSchema: obj(map[string]any{"command": str("The command, e.g. 'git status' or 'pkg install -y golang'"), "timeout_seconds": num("Time limit, 5–100 seconds"), "cwd": str("Run in this folder instead of the current working folder")}, "command"), Annotations: rw("Run command", true)},
-		{Name: "check_command", Description: "Tell whether a command would run freely, ask on the phone, or be refused — without running it.", InputSchema: obj(map[string]any{"command": str("The command"), "cwd": str("Folder (default: working folder)")}, "command"), Annotations: ro("Check command")},
-		{Name: "job_start", Description: "Start a command in the background (builds, git clone, pkg install, long scripts). Same approval rules as run. Returns a job id; read progress with job_output.",
-			InputSchema: obj(map[string]any{"command": str("The command"), "cwd": str("Folder (default: working folder)")}, "command"), Annotations: rw("Start background job", true)},
-		{Name: "job_output", Description: "Read a background job's output and state. Without offset it returns the last 20,000 characters; pass next_offset from the previous call to continue.",
-			InputSchema: obj(map[string]any{"id": str("Job id, e.g. j004"), "offset": num("Byte offset to read from"), "max_chars": num("At most this many characters (default 20000, max 80000)")}, "id"), Annotations: ro("Job output")},
-		{Name: "job_list", Description: "List background jobs (newest first).", InputSchema: obj(map[string]any{}), Annotations: ro("List jobs")},
-		{Name: "job_kill", Description: "Stop a running background job.", InputSchema: obj(map[string]any{"id": str("Job id")}, "id"), Annotations: rw("Stop job", false)},
-		{Name: "list_dir", Description: "List a folder (default: working folder). Free inside ~/claude, asks first elsewhere.", InputSchema: obj(map[string]any{"path": str("Folder path")}), Annotations: ro("List folder")},
-		{Name: "read_file", Description: "Read a text file (paged) or an image (returned as an image). Free inside ~/claude, asks first elsewhere.",
-			InputSchema: obj(map[string]any{"path": str("File path"), "offset": num("Byte offset (default 0)"), "max_chars": num("Default 60000, max 120000")}, "path"), Annotations: ro("Read file")},
-		{Name: "write_file", Description: "Create or replace a text file (scripts, code, configs). Free inside ~/claude, asks first elsewhere. Parent folders are created.",
-			InputSchema: obj(map[string]any{"path": str("File path"), "content": str("Full file content (UTF-8)"), "mode": map[string]any{"type": "string", "enum": []string{"overwrite", "create", "append"}, "description": "overwrite (default), create (fail if it exists) or append"}, "executable": boolean("Make the file executable (chmod 700)")}, "path", "content"), Annotations: rw("Write file", true)},
-		{Name: "edit_file", Description: "Replace text in a file. old_text must appear exactly once unless replace_all is true. Free inside ~/claude, asks first elsewhere.",
-			InputSchema: obj(map[string]any{"path": str("File path"), "old_text": str("Exact text to replace"), "new_text": str("Replacement"), "replace_all": boolean("Replace every occurrence")}, "path", "old_text", "new_text"), Annotations: rw("Edit file", true)},
-		{Name: "shizuku_status", Description: "Check whether Shizuku (ADB rights) is running.", InputSchema: obj(map[string]any{}), Annotations: ro("Shizuku status")},
-		{Name: "app_list", Description: "List installed apps (package names and version codes). User apps by default.",
-			InputSchema: obj(map[string]any{"system": boolean("List system apps instead"), "filter": str("Only packages containing this text")}), Annotations: ro("List apps")},
-		{Name: "app_info", Description: "Version, installer, install/update time and SDK of one installed app.", InputSchema: obj(map[string]any{"package": str("Package name")}, "package"), Annotations: ro("App info")},
-		{Name: "rish_run", Description: "Run a command with ADB rights (Shizuku shell user) — e.g. pm, am, cmd, settings, dumpsys. Always asks first. The ADB shell can't read Termux's files.",
-			InputSchema: obj(map[string]any{"command": str("The command"), "timeout_seconds": num("Time limit, 5–100 seconds")}, "command"), Annotations: rw("Run with ADB rights", true)},
+func typ(t, desc string) map[string]any {
+	if desc == "" {
+		return map[string]any{"type": t}
 	}
+	return map[string]any{"type": t, "description": desc}
+}
+func str(desc string) map[string]any  { return typ("string", desc) }
+func num(desc string) map[string]any  { return typ("integer", desc) }
+func boolean(d string) map[string]any { return typ("boolean", d) }
+
+func ro(string) map[string]any { return map[string]any{"readOnlyHint": true} }
+func rw(_ string, destructive bool) map[string]any {
+	return map[string]any{"destructiveHint": destructive}
 }
 
 // ---- dispatch -----------------------------------------------------------------------------
@@ -194,7 +174,9 @@ func (s *Server) callTool(ctx context.Context, name string, raw json.RawMessage)
 func (s *Server) dispatch(ctx context.Context, name string, a args, start time.Time) toolResult {
 	switch name {
 	case "status":
-		return s.toolStatus(ctx)
+		return s.toolStatus(ctx, a.bool("verbose"))
+	case "apply_patch":
+		return s.toolApplyPatch(ctx, a, start)
 	case "run":
 		return s.toolRun(ctx, a, start)
 	case "check_command":
@@ -282,7 +264,7 @@ func (s *Server) resolveCwd(a args) (string, error) {
 
 func formatRun(r RunResult, d Decision) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "exit %d · %.1fs · %s · in %s", r.ExitCode, r.Duration.Seconds(), d.Tier, d.Cwd)
+	fmt.Fprintf(&b, "exit %d · %.1fs · %s · %s", r.ExitCode, r.Duration.Seconds(), d.Tier, shortHome(d.Cwd))
 	if r.TimedOut {
 		b.WriteString(" · TIMED OUT (stopped) — use job_start for long commands")
 	}
@@ -321,7 +303,7 @@ func (s *Server) toolRun(ctx context.Context, a args, start time.Time) toolResul
 		r := runFree(ctx, d, time.Duration(timeout)*time.Second)
 		s.execLock.RUnlock()
 		s.audit.Log(AuditEntry{Tool: "run", Tier: d.Tier, Decision: "free", What: d.Display, Exit: &r.ExitCode, Millis: r.Duration.Milliseconds()})
-		return textResult(formatRun(r, d))
+		return textResult(s.clipRun(r, d))
 	}
 	note := ""
 	body := fmt.Sprintf("%s\n\nFolder: %s\nWhy it asks: %s\nTime limit: %ds%s", d.Shell, d.Cwd, d.Reason, timeout, note)
@@ -332,7 +314,7 @@ func (s *Server) toolRun(ctx context.Context, a args, start time.Time) toolResul
 	r := runShell(ctx, d.Shell, d.Cwd, time.Duration(timeout)*time.Second)
 	s.execLock.RUnlock()
 	s.audit.Log(AuditEntry{Tool: "run", Tier: d.Tier, Decision: "ran", What: d.Shell, Exit: &r.ExitCode, Millis: r.Duration.Milliseconds()})
-	return textResult(formatRun(r, d))
+	return textResult(s.clipRun(r, d))
 }
 
 func (s *Server) toolCheck(a args) toolResult {
@@ -380,31 +362,55 @@ func (s *Server) toolJobOutput(a args) toolResult {
 	if err != nil {
 		return errResult("%v", err)
 	}
-	maxc := max(1000, min(a.int("max_chars", 20000), 80000))
-	off := int64(a.int("offset", -1))
-	if _, ok := a["offset"]; !ok {
-		off = -int64(maxc)
-	}
-	out, next, err := s.jobs.Output(id, off, maxc)
-	if err != nil {
-		return errResult("%v", err)
-	}
-	state := "running"
-	if !st.Running {
-		state = "finished"
-		if st.ExitCode != nil {
-			state = fmt.Sprintf("finished, exit %d", *st.ExitCode)
-			if *st.ExitCode == -1 {
-				state = "stopped (killed, or Termux was restarted)"
+	if w := min(a.int("wait_seconds", 0), 50); w > 0 && st.Running {
+		deadline := time.Now().Add(time.Duration(w) * time.Second)
+		for st.Running && time.Now().Before(deadline) {
+			time.Sleep(time.Second)
+			if st, err = s.jobs.Status(id); err != nil {
+				return errResult("%v", err)
 			}
 		}
 	}
-	more := ""
-	if next < st.Bytes {
-		more = fmt.Sprintf(" · more output after next_offset")
+	maxc := max(500, min(a.int("max_chars", 4000), 80000))
+	// default: everything new since the last read (only its tail if it is long)
+	s.readMu.Lock()
+	from, seen := s.readPos[id]
+	s.readMu.Unlock()
+	if _, ok := a["offset"]; ok {
+		from = int64(max(0, a.int("offset", 0)))
+	} else if !seen {
+		from = 0
 	}
-	return textResult(fmt.Sprintf("job %s · %s · started %s · %s\ncommand: %s\noutput bytes %d · next_offset %d%s\n----\n%s",
-		st.ID, state, st.Started.Format("15:04:05"), st.Cwd, st.Command, st.Bytes, next, more, out))
+	skipped := int64(0)
+	if st.Bytes-from > int64(maxc) {
+		skipped = st.Bytes - int64(maxc) - from
+		from = st.Bytes - int64(maxc)
+	}
+	out, next, err := s.jobs.Output(id, from, maxc)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	s.readMu.Lock()
+	s.readPos[id] = next
+	s.readMu.Unlock()
+	state := "running"
+	if !st.Running {
+		state = "done"
+		if st.ExitCode != nil {
+			state = fmt.Sprintf("done, exit %d", *st.ExitCode)
+			if *st.ExitCode == -1 {
+				state = "stopped (killed or Termux restarted)"
+			}
+		}
+	}
+	head := fmt.Sprintf("%s · %s · %s new", st.ID, state, humanSize(next-from))
+	if skipped > 0 {
+		head += fmt.Sprintf(" · %s before skipped (offset %d)", humanSize(skipped), from-skipped)
+	}
+	if strings.TrimSpace(out) == "" {
+		out = "(no new output)"
+	}
+	return textResult(head + "\n" + out)
 }
 
 func (s *Server) toolJobList() toolResult {
@@ -466,10 +472,11 @@ func (s *Server) toolListDir(ctx context.Context, a args, start time.Time) toolR
 	}
 	cfg := s.cfg.Get()
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s (%d entries)\n", abs, len(ents))
+	fmt.Fprintf(&b, "%s (%d)\n", shortHome(abs), len(ents))
+	details := a.bool("details")
 	for i, e := range ents {
-		if i >= 500 {
-			fmt.Fprintf(&b, "… %d more\n", len(ents)-500)
+		if i >= 300 {
+			fmt.Fprintf(&b, "… %d more\n", len(ents)-300)
 			break
 		}
 		info, err := e.Info()
@@ -487,7 +494,11 @@ func (s *Server) toolListDir(ctx context.Context, a args, start time.Time) toolR
 			t, _ := os.Readlink(filepath.Join(abs, e.Name()))
 			fmt.Fprintf(&b, "%s -> %s%s\n", e.Name(), t, mark)
 		default:
-			fmt.Fprintf(&b, "%s  %s  %s%s\n", e.Name(), humanSize(info.Size()), info.ModTime().Format("2006-01-02 15:04"), mark)
+			if details {
+				fmt.Fprintf(&b, "%s  %s  %s%s\n", e.Name(), humanSize(info.Size()), info.ModTime().Format("2006-01-02 15:04"), mark)
+			} else {
+				fmt.Fprintf(&b, "%s %s%s\n", e.Name(), humanSize(info.Size()), mark)
+			}
 		}
 	}
 	return textResult(b.String())
@@ -535,21 +546,27 @@ func (s *Server) toolReadFile(ctx context.Context, a args, start time.Time) tool
 		return errResult("%v", err)
 	}
 	defer f.Close()
+	maxc := max(1000, min(a.int("max_chars", 12000), 120000))
+	if line := a.int("line", 0); line > 0 || a.int("lines", 0) > 0 {
+		return readLines(f, abs, max(1, line), a.int("lines", 200), maxc)
+	}
 	off := int64(max(0, a.int("offset", 0)))
-	maxc := max(1000, min(a.int("max_chars", 60000), 120000))
 	buf := make([]byte, maxc)
 	n, _ := f.ReadAt(buf, off)
 	buf = buf[:n]
 	if bytes.IndexByte(buf[:min(len(buf), 8192)], 0) >= 0 {
 		sum, size, _ := sha256File(abs)
-		return textResult(fmt.Sprintf("%s is a binary file (%s, sha256 %s).", abs, humanSize(size), sum))
+		return textResult(fmt.Sprintf("%s is a binary file (%s, sha256 %s). Use export_file to put it in Downloads, or run a tool on it.", abs, humanSize(size), sum))
 	}
 	next := off + int64(n)
-	head := fmt.Sprintf("%s · %s · bytes %d–%d", abs, humanSize(st.Size()), off, next)
+	head := fmt.Sprintf("%s · %s", shortHome(abs), humanSize(st.Size()))
+	if off > 0 || next < st.Size() {
+		head += fmt.Sprintf(" · bytes %d–%d", off, next)
+	}
 	if next < st.Size() {
 		head += fmt.Sprintf(" · more: offset %d", next)
 	}
-	return textResult(head + "\n----\n" + string(buf))
+	return textResult(head + "\n" + string(buf))
 }
 
 func (s *Server) toolWriteFile(ctx context.Context, a args, start time.Time) toolResult {
@@ -730,10 +747,10 @@ func (s *Server) toolRish(ctx context.Context, a args, start time.Time) toolResu
 	r := rishRun(ctx, cfg, cmd, time.Duration(timeout)*time.Second)
 	s.execLock.RUnlock()
 	s.audit.Log(AuditEntry{Tool: "rish_run", Tier: TierAlways, Decision: "ran", What: cmd, Exit: &r.ExitCode})
-	return textResult(formatRun(r, Decision{Tier: TierAlways, Cwd: "ADB shell"}))
+	return textResult(s.clipRun(r, Decision{Tier: TierAlways, Cwd: "ADB shell"}))
 }
 
-func (s *Server) toolStatus(ctx context.Context) toolResult {
+func (s *Server) toolStatus(ctx context.Context, verbose bool) toolResult {
 	cfg := s.cfg.Get()
 	_, sh := shizukuStatus(ctx, cfg)
 	running := 0
@@ -745,12 +762,14 @@ func (s *Server) toolStatus(ctx context.Context) toolResult {
 	free := append([]string(nil), cfg.FreeCommandList...)
 	sort.Strings(free)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Phone Terminal %s · up %s\n", version, time.Since(startTime).Round(time.Second))
-	fmt.Fprintf(&b, "working folder: %s\nClaude's folder (free): %s\n", s.cwd(), strings.Join(cfg.FreeRoots, ", "))
-	fmt.Fprintf(&b, "free commands: %s\n", strings.Join(free, " "))
-	fmt.Fprintf(&b, "blocked paths: %s\n", strings.Join(cfg.Blocked, ", "))
-	fmt.Fprintf(&b, "Shizuku commands: %s\n", cfg.RishRun)
-	fmt.Fprintf(&b, "%s\nbackground jobs running: %d\n", sh, running)
-	fmt.Fprintf(&b, "approval timeout %ds · command limit %ds\n", cfg.ApprovalSeconds, cfg.RunTimeout)
+	fmt.Fprintf(&b, "Phone Terminal %s · up %s · cwd %s · free folder %s\n", version, time.Since(startTime).Round(time.Second), shortHome(s.cwd()), strings.Join(shortHomes(cfg.FreeRoots), ", "))
+	fmt.Fprintf(&b, "allowed: %s\n", strings.Join(free, " "))
+	if verbose {
+		fmt.Fprintf(&b, "blocked: %s\n", strings.Join(shortHomes(cfg.Blocked), ", "))
+		fmt.Fprintf(&b, "Shizuku commands %s · approval timeout %ds · command limit %ds\n", cfg.RishRun, cfg.ApprovalSeconds, cfg.RunTimeout)
+	} else {
+		fmt.Fprintf(&b, "%d blocked paths (verbose lists them)\n", len(cfg.Blocked))
+	}
+	fmt.Fprintf(&b, "%s · jobs running: %d\n", sh, running)
 	return textResult(b.String())
 }

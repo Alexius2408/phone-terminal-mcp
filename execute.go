@@ -117,7 +117,7 @@ func (w *capWriter) String() (string, bool) {
 	return fmt.Sprintf("%s\n\n… [%d bytes left out] …\n\n%s", w.head, w.total-len(w.head)-len(w.tail), w.tail), true
 }
 
-const outputLimit = 100_000
+const outputLimit = 1_000_000 // kept in memory; the reply is shortened by clipRun
 
 func runProcess(ctx context.Context, cmd *exec.Cmd, timeout time.Duration) RunResult {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

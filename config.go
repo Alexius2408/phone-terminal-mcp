@@ -38,6 +38,7 @@ type Config struct {
 	RishRun          string // ask|off
 	FetchMaxMB       int
 	Workspace        string
+	OutputChars      int
 }
 
 type ConfigStore struct {
@@ -168,6 +169,7 @@ func buildConfig(file map[string]string) *Config {
 		Workspace:        expandHome(get("PT_WORKSPACE", "~/claude")),
 	}
 	c.MaxRunTimeout = 100
+	c.OutputChars = geti("PT_OUTPUT_CHARS", 6000, 1000, 100000)
 	c.FreeCommands = map[string]bool{}
 	for _, n := range splitList(get("PT_FREE_COMMANDS", defaultFreeCommands)) {
 		c.FreeCommands[n] = true
